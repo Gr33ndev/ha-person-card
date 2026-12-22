@@ -41,6 +41,7 @@ English and German built in; anything not covered falls back to English.
 | `name` | string | entity's friendly name | Override the displayed name. |
 | `badge_entities` | list | `[]` | Entities whose active severity levels drive the badge dot and the "Alerts" section of the popup. See below. |
 | `badge_label` | string | — | A Home Assistant Label ID. Every entity currently carrying this label is added to the badge candidates automatically — see below. |
+| `tracker_label` | string | — | A Home Assistant Label ID. Every `device_tracker` carrying it is shown as a location source even when it is not linked to the person; unlinked ones are marked as disabled. See below. |
 | `badge_max_level` | number | `4` | The top of the severity scale used for badge colours. |
 | `disable_popup` | boolean | `false` | Open Home Assistant's native more-info dialog on tap instead of the built-in popup. |
 
@@ -128,6 +129,25 @@ The three source icons (GPS, Bluetooth, Wi-Fi) light up based on the
 which icon it feeds, and the icon is highlighted when that tracker's own
 state is `home`. The same list, with per-tracker state and last-updated
 time, appears in the popup.
+
+#### `tracker_label`: showing disabled sources
+
+If an automation adds and removes trackers on the person (for example with
+Spook's `person.update`, so that only some sources count for presence), the
+unlinked trackers would drop out of the card. Give the card a label that all
+of the person's trackers carry, and it keeps showing them:
+
+```yaml
+type: custom:person-card
+person_entity: person.jane
+tracker_label: presence_jane
+```
+
+A labelled tracker that is not in the person's `device_trackers` is drawn as
+disabled: its chip icon switches to the red "off" variant (`mdi:wifi-off`
+and so on), and its popup row turns red and struck through, still showing
+the tracker's own state. A chip icon only turns red when every tracker of
+that type is disabled.
 
 ## License
 

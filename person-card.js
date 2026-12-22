@@ -94,11 +94,27 @@ function readActiveBadges(hass, entities, maxLevel) {
 }
 
 const TRACKER_TYPES = {
-  gps: { icon: 'mdi:crosshairs-gps', label: 'GPS' },
-  router: { icon: 'mdi:wifi', label: 'Wi-Fi' },
-  bluetooth_le: { icon: 'mdi:bluetooth', label: 'Bluetooth' },
-  bluetooth: { icon: 'mdi:bluetooth', label: 'Bluetooth' },
+  gps: { icon: 'mdi:crosshairs-gps', offIcon: 'mdi:crosshairs-off', label: 'GPS' },
+  router: { icon: 'mdi:wifi', offIcon: 'mdi:wifi-off', label: 'Wi-Fi' },
+  bluetooth_le: { icon: 'mdi:bluetooth', offIcon: 'mdi:bluetooth-off', label: 'Bluetooth' },
+  bluetooth: { icon: 'mdi:bluetooth', offIcon: 'mdi:bluetooth-off', label: 'Bluetooth' },
 };
+
+// Every tracker the card shows for a person. The person's own
+// `device_trackers` are the ones Home Assistant currently counts. With
+// `tracker_label`, every device_tracker carrying that label is shown as
+// well, so a source that was unlinked from the person (e.g. switched off
+// by an automation) stays visible, marked as disabled.
+function resolveTrackers(hass, cfg, personState) {
+  const linked = (personState && personState.attributes.device_trackers) || [];
+  const all = [...linked];
+  for (const entityId of entitiesWithLabel(hass, cfg.tracker_label)) {
+    if (entityId.startsWith('device_tracker.') && !all.includes(entityId)) all.push(entityId);
+  }
+  return all
+    .map((entityId) => ({ entityId, ts: hass.states[entityId], disabled: !linked.includes(entityId) }))
+    .filter((tracker) => tracker.ts);
+}
 
 // Tracker type labels (GPS/Bluetooth/Wi-Fi) are standardized technical terms
 // and stay untranslated; everything else the card writes to the DOM is
@@ -111,6 +127,7 @@ const LOCALES = {
     locationSources: 'Location sources',
     noTrackers: 'No device trackers linked to this person.',
     noSource: 'no source',
+    disabled: 'disabled',
     unknown: 'unknown',
     justNow: 'just now',
     secondsAgo: (n) => `${n}s ago`,
@@ -125,6 +142,7 @@ const LOCALES = {
     locationSources: 'Standortquellen',
     noTrackers: 'Keine Tracker mit dieser Person verknüpft.',
     noSource: 'keine Quelle',
+    disabled: 'deaktiviert',
     unknown: 'unbekannt',
     justNow: 'gerade eben',
     secondsAgo: (n) => `vor ${n}s`,
@@ -196,6 +214,7 @@ class PersonCard extends HTMLElement {
         .sources { display: flex; gap: 3px; margin-left: 2px; }
         .src { --mdc-icon-size: 14px; color: var(--disabled-text-color, #bdbdbd); }
         .src.active { color: var(--state-person-home-color, #1c8331); }
+        .src.disabled { color: var(--error-color, #db4437); }
         .badge-dot {
           position: absolute; top: -4px; right: -4px;
           width: 14px; height: 14px; border-radius: 50%;
@@ -253,6 +272,10 @@ class PersonCard extends HTMLElement {
         }
         .row-icon.active { background: var(--state-person-home-color, #1c8331); }
         .row-icon.active ha-icon { color: #fff; }
+        .row-icon.disabled { background: var(--error-color, #db4437); }
+        .row-icon.disabled ha-icon { color: #fff; }
+        .row.disabled .row-name { text-decoration: line-through; color: var(--error-color, #db4437); }
+        .row.disabled .row-meta { color: var(--error-color, #db4437); opacity: 0.8; }
         .row-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
         .row-name { font-size: 0.88rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .row-meta { font-size: 0.75rem; color: var(--secondary-text-color); }
@@ -354,25 +377,25 @@ class PersonCard extends HTMLElement {
     trackerLabel.textContent = t.locationSources;
     this._el.body.appendChild(trackerLabel);
 
-    const trackers = personState.attributes.device_trackers || [];
+    const trackers = resolveTrackers(hass, cfg, personState);
     if (!trackers.length) {
       const empty = document.createElement('div');
       empty.className = 'empty-note';
       empty.textContent = t.noTrackers;
       this._el.body.appendChild(empty);
     }
-    trackers.forEach((entityId) => {
-      const ts = hass.states[entityId];
-      if (!ts) return;
+    trackers.forEach(({ entityId, ts, disabled }) => {
       const meta = TRACKER_TYPES[ts.attributes.source_type] || { icon: 'mdi:help-circle-outline', label: ts.attributes.source_type || 'Unknown' };
-      const active = ts.state === 'home';
+      const active = !disabled && ts.state === 'home';
+      const stateText = ts.state === 'home' ? t.home : ts.state === 'not_home' ? t.away : ts.state;
+      const iconClass = disabled ? ' disabled' : active ? ' active' : '';
       const row = document.createElement('div');
-      row.className = 'row';
+      row.className = disabled ? 'row disabled' : 'row';
       row.innerHTML = `
-        <div class="row-icon${active ? ' active' : ''}"><ha-icon icon="${meta.icon}"></ha-icon></div>
+        <div class="row-icon${iconClass}"><ha-icon icon="${disabled ? meta.offIcon || meta.icon : meta.icon}"></ha-icon></div>
         <div class="row-info">
           <div class="row-name">${meta.label} &middot; ${ts.attributes.friendly_name || entityId}</div>
-          <div class="row-meta">${active ? t.home : ts.state === 'not_home' ? t.away : ts.state} &middot; ${relativeTime(ts.last_updated, t)}</div>
+          <div class="row-meta">${disabled ? `${t.disabled} &middot; ` : ''}${stateText} &middot; ${relativeTime(ts.last_updated, t)}</div>
         </div>`;
       row.addEventListener('click', () =>
         row.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }))
@@ -407,22 +430,31 @@ class PersonCard extends HTMLElement {
       this._el.icon.style.display = '';
     }
 
-    const trackers = (personState && personState.attributes.device_trackers) || [];
-    const findTracker = (types) =>
-      trackers.map((entId) => hass.states[entId]).find((ts) => ts && types.includes(ts.attributes.source_type));
-
-    const gpsTs = findTracker(['gps']);
-    const bleTs = findTracker(['bluetooth_le', 'bluetooth']);
-    const wifiTs = findTracker(['router']);
-
-    const setSrc = (key, ts, label) => {
-      const active = ts && ts.state === 'home';
-      this._el[key].classList.toggle('active', !!active);
-      this._el[key].title = ts ? `${label}: ${ts.state}` : `${label}: ${t.noSource}`;
+    // Per icon, an enabled tracker of that type wins over a disabled one;
+    // the icon turns into its red "off" variant only when every tracker of
+    // that type is disabled.
+    const trackers = resolveTrackers(hass, cfg, personState);
+    const findTracker = (types) => {
+      const ofType = trackers.filter((tracker) => types.includes(tracker.ts.attributes.source_type));
+      return ofType.find((tracker) => !tracker.disabled) || ofType[0];
     };
-    setSrc('gps', gpsTs, 'GPS');
-    setSrc('ble', bleTs, 'Bluetooth');
-    setSrc('wifi', wifiTs, 'Wi-Fi');
+
+    const setSrc = (key, tracker, label, icon, offIcon) => {
+      const disabled = !!(tracker && tracker.disabled);
+      const active = !!tracker && !disabled && tracker.ts.state === 'home';
+      const el = this._el[key];
+      el.classList.toggle('active', active);
+      el.classList.toggle('disabled', disabled);
+      el.setAttribute('icon', disabled ? offIcon : icon);
+      el.title = !tracker
+        ? `${label}: ${t.noSource}`
+        : disabled
+          ? `${label}: ${t.disabled} (${tracker.ts.state})`
+          : `${label}: ${tracker.ts.state}`;
+    };
+    setSrc('gps', findTracker(['gps']), 'GPS', 'mdi:crosshairs-gps', 'mdi:crosshairs-off');
+    setSrc('ble', findTracker(['bluetooth_le', 'bluetooth']), 'Bluetooth', 'mdi:bluetooth', 'mdi:bluetooth-off');
+    setSrc('wifi', findTracker(['router']), 'Wi-Fi', 'mdi:wifi', 'mdi:wifi-off');
 
     const badgeCandidates = resolveBadgeCandidates(hass, cfg);
     if (badgeCandidates.length) {
